@@ -832,6 +832,7 @@
     <ClCompile Include="$(OpenMSXSrcDir)\serial\DummyMidiInDevice.cc" />
     <ClCompile Include="$(OpenMSXSrcDir)\serial\DummyMidiOutDevice.cc" />
     <ClCompile Include="$(OpenMSXSrcDir)\serial\DummyRS232Device.cc" />
+    <ClCompile Include="$(OpenMSXSrcDir)\serial\FujiNet.cc" />
     <ClCompile Include="$(OpenMSXSrcDir)\serial\I8251.cc" />
     <ClCompile Include="$(OpenMSXSrcDir)\serial\I8254.cc" />
     <ClCompile Include="$(OpenMSXSrcDir)\serial\JVCMSXMIDI.cc" />
@@ -1554,6 +1555,7 @@
     <None Include="$(OpenMSXSrcDir)\serial\DummyMidiInDevice.hh" />
     <None Include="$(OpenMSXSrcDir)\serial\DummyMidiOutDevice.hh" />
     <None Include="$(OpenMSXSrcDir)\serial\DummyRS232Device.hh" />
+    <None Include="$(OpenMSXSrcDir)\serial\FujiNet.hh" />
     <None Include="$(OpenMSXSrcDir)\serial\I8251.hh" />
     <None Include="$(OpenMSXSrcDir)\serial\I8254.hh" />
     <None Include="$(OpenMSXSrcDir)\serial\JVCMSXMIDI.hh" />

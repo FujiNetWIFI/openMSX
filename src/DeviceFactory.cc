@@ -17,6 +17,7 @@
 #include "ESE_SCC.hh"
 #include "FraelSwitchableROM.hh"
 #include "Franky.hh"
+#include "FujiNet.hh"
 #include "GoudaSCSI.hh"
 #include "GR8NETTimer.hh"
 #include "JVCMSXMIDI.hh"
@@ -105,6 +106,7 @@
 #include <memory>
 
 #include "components.hh"
+#include "serial/FujiNet.hh"
 #if COMPONENT_LASERDISC
 #include "PioneerLDControl.hh"
 #endif
@@ -340,6 +342,8 @@ std::unique_ptr<MSXDevice> DeviceFactory::create(DeviceConfig& conf)
 		result = std::make_unique<MSXPiDevice>(conf);
 	} else if (type == "Franky") {
 		result = std::make_unique<Franky>(conf);
+	} else if (type == "FujiNet") {
+		result = std::make_unique<FujiNet>(conf);
 	} else {
 		throw MSXException("Unknown device \"", type,
 		                   "\" specified in configuration");
