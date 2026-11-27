@@ -22,6 +22,9 @@
         <rom id="unapirom">
           <filename>fujinet-unapi.rom</filename>
         </rom>
+        <rom id="nextorrom">
+          <filename>fujinet-nextor3.rom</filename>
+        </rom>
       </FujiNet>
     </primary>
   </devices>
