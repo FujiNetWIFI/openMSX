@@ -44,6 +44,7 @@ static constexpr size_t IO_FLAG_DATA_AVAIL          = 0x80;
 static constexpr size_t IO_FLAG_USERROM_READY       = 0x40;
 static constexpr size_t IO_FLAG_ROM_MODE_CMD        = 0b00000100;
 static constexpr size_t IO_FLAG_USERROM_ENABLE      = 0b00000001;
+static constexpr size_t IO_FLAG_NEXTOR_ENABLE       = 0b00000010;
 static constexpr size_t IO_FLAG_USERROM_B_ENABLE    = 0b01000000;
 static constexpr size_t IO_FLAG_UNAPI_ENABLE        = 0b00010000;
 static constexpr size_t IO_FLAG_EXPAND_SLOT         = 0b00100000;
@@ -53,7 +54,7 @@ static constexpr uint8_t DBC_MAPPER_SET_INFO   = 0x49; // 'I'
 static constexpr uint8_t DBC_MAPPER_ADD_WINDOW = 0x41; // 'A'
 static constexpr uint8_t DBC_MAPPER_ADD_MIRROR = 0x4D; // 'M'
 
-// Rom's constructor throws when the id is missing; the UNAPI image is optional.
+// Rom's constructor throws when the id is missing; the UNAPI and Nextor images are optional.
 static bool hasRomWithId(DeviceConfig& config, std::string_view id)
 {
     for (const auto* c : config.getXML()->getChildren("rom")) {
@@ -70,6 +71,9 @@ FujiNet::FujiNet(DeviceConfig& config)
     , unapiRom(hasRomWithId(config, "unapirom")
         ? std::optional<Rom>(std::in_place, getName() + " UNAPI ROM", "rom", config, "unapirom")
         : std::nullopt)
+    , nextorRom(hasRomWithId(config, "nextorrom")
+        ? std::optional<Rom>(std::in_place, getName() + " Nextor ROM", "rom", config, "nextorrom")
+        : std::nullopt)
     , debugMode(
         getCommandController(), "fujinet_debug",
         "Enable FujiNet debug logging", false)
@@ -81,6 +85,18 @@ FujiNet::FujiNet(DeviceConfig& config)
     unapiEnabled = true;
     slotExpanded = true;
     subSlotReg = 0;
+
+    // Nextor is ASCII16-mapped and fixed; it only needs its banks reset on enable.
+    if (nextorRom) {
+        nextorImage.data.resize(nextorRom->size());
+        for (size_t i = 0; i < nextorRom->size(); ++i) {
+            nextorImage.data[i] = (*nextorRom)[i];
+        }
+        setLayoutType(nextorImage, FUJI_ROM_MSX_ASCII16);
+        setROMSize(nextorImage, nextorImage.data.size());
+        activateUserROM(nextorImage);
+        nextorImage.loaded = true;
+    }
 }
 
 FujiNet::~FujiNet()
@@ -515,6 +531,7 @@ void FujiNet::reset(EmuTime /*time*/)
 void FujiNet::powerUp(EmuTime /*time*/)
 {
     for (auto& img : userRoms) img.enabled = false;
+    nextorImage.enabled = false;
     unapiEnabled = true;
     slotExpanded = true;
     subSlotReg = 0;
@@ -571,7 +588,7 @@ bool FujiNet::windowLiveAt(uint16_t address) const
 // CONFIG is visible only while nothing else is enabled.
 bool FujiNet::configMode() const
 {
-	return !userRoms[0].enabled && !userRoms[1].enabled;
+	return !userRoms[0].enabled && !userRoms[1].enabled && !nextorImage.enabled;
 }
 
 uint8_t FujiNet::peekUnapiROM(uint16_t address) const
@@ -628,7 +645,7 @@ uint8_t FujiNet::peekMem(uint16_t address, EmuTime /*time*/) const
 			case 1:
 				return (address < 0x8000) ? peekUnapiROM(address) : 0xFF;
 			case 2:
-				return 0xFF; // reserved for Nextor
+				return nextorImage.enabled ? peekUserROM(nextorImage, address) : 0xFF;
 			default:
 				return userRoms[1].enabled ? peekUserROM(userRoms[1], address) : 0xFF;
 		}
@@ -721,8 +738,13 @@ void FujiNet::writeMem(uint16_t address, uint8_t value, EmuTime /*time*/)
                     userRoms[1].enabled = slotExpanded && (value & IO_FLAG_USERROM_B_ENABLE) != 0;
                     if (userRoms[0].enabled && !wasA) activateUserROM(userRoms[0]);
                     if (userRoms[1].enabled && !wasB) activateUserROM(userRoms[1]);
+                    bool wasNextor = nextorImage.enabled;
+                    nextorImage.enabled = nextorImage.loaded && slotExpanded &&
+                                          (value & IO_FLAG_NEXTOR_ENABLE) != 0;
+                    if (nextorImage.enabled && !wasNextor) activateUserROM(nextorImage);
                     fnDebugLog("FujiNet: ROM A ", userRoms[0].enabled,
-                               " B ", userRoms[1].enabled);
+                               " B ", userRoms[1].enabled,
+                               " Nextor ", nextorImage.enabled);
                 }
                 return;
             default:
@@ -735,6 +757,9 @@ void FujiNet::writeMem(uint16_t address, uint8_t value, EmuTime /*time*/)
         switch (expandedSubSlot(address)) {
             case 0:
                 if (userRoms[0].enabled) handleBankSwitch(userRoms[0], address, value);
+                break;
+            case 2:
+                if (nextorImage.enabled) handleBankSwitch(nextorImage, address, value);
                 break;
             case 3:
                 if (userRoms[1].enabled) handleBankSwitch(userRoms[1], address, value);

@@ -99,7 +99,9 @@ private:
 
 	Rom rom;
 	std::optional<Rom> unapiRom;
+	std::optional<Rom> nextorRom;
 	std::array<UserRomImage, 2> userRoms; // 0 = A, 1 = B
+	UserRomImage nextorImage; // Nextor kernel in subslot 2; not a DBC download target
 	int openImage = -1; // image receiving a DBC download, -1 = none
 	int layoutImage = 0; // most recently opened image, for layout commands
 	uint32_t userRomExpected;
