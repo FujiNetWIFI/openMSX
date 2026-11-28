@@ -45,9 +45,18 @@ static constexpr size_t IO_FLAG_USERROM_READY       = 0x40;
 static constexpr size_t IO_FLAG_ROM_MODE_CMD        = 0b00000100;
 static constexpr size_t IO_FLAG_USERROM_ENABLE      = 0b00000001;
 static constexpr size_t IO_FLAG_NEXTOR_ENABLE       = 0b00000010;
+// Set in the power-on mode (0x3C) every CONFIG sends, so it keeps the RAM off;
+// a mode that clears it asks for the RAM.
+static constexpr size_t IO_FLAG_RAM_OFF             = 0b00001000;
 static constexpr size_t IO_FLAG_USERROM_B_ENABLE    = 0b01000000;
 static constexpr size_t IO_FLAG_UNAPI_ENABLE        = 0b00010000;
 static constexpr size_t IO_FLAG_EXPAND_SLOT         = 0b00100000;
+
+// The 128K memory mapper in subslot 3 lets a 64K MSX2 boot Nextor in MSX-DOS 2
+// mode, which needs a 128K mapper.
+static constexpr size_t RAM_SEGMENT_COUNT = 8;
+static constexpr size_t RAM_SEGMENT_SIZE  = 0x4000;
+static constexpr size_t RAM_SIZE          = RAM_SEGMENT_COUNT * RAM_SEGMENT_SIZE; // 128K
 
 // DBC mapper commands (0x41 and 0x4D have other names in fujiCommandID.h).
 static constexpr uint8_t DBC_MAPPER_SET_INFO   = 0x49; // 'I'
@@ -67,6 +76,7 @@ static bool hasRomWithId(DeviceConfig& config, std::string_view id)
 
 FujiNet::FujiNet(DeviceConfig& config)
     : MSXDevice(config)
+    , MSXMapperIOClient(getMotherBoard())
     , rom(getName() + " ROM", "rom", config)
     , unapiRom(hasRomWithId(config, "unapirom")
         ? std::optional<Rom>(std::in_place, getName() + " UNAPI ROM", "rom", config, "unapirom")
@@ -85,6 +95,10 @@ FujiNet::FujiNet(DeviceConfig& config)
     unapiEnabled = true;
     slotExpanded = true;
     subSlotReg = 0;
+    ramEnabled = false;
+    mapperRegs = {3, 2, 1, 0};
+    ram.fill(0xFF);
+    static_assert(RAM_SIZE == std::tuple_size_v<decltype(ram)>);
 
     // Nextor is ASCII16-mapped and fixed; it only needs its banks reset on enable.
     if (nextorRom) {
@@ -535,6 +549,38 @@ void FujiNet::powerUp(EmuTime /*time*/)
     unapiEnabled = true;
     slotExpanded = true;
     subSlotReg = 0;
+    ramEnabled = false;
+    mapperRegs = {3, 2, 1, 0};
+}
+
+// Port reads never drive the bus, so they read as FFh and leave other mappers'
+// values alone when the reads are ANDed.
+uint8_t FujiNet::readIO(uint16_t /*port*/, EmuTime /*time*/)
+{
+	return 0xFF;
+}
+
+uint8_t FujiNet::peekIO(uint16_t /*port*/, EmuTime /*time*/) const
+{
+	return 0xFF;
+}
+
+// The registers follow every OUT to FCh-FFh, even while the RAM is off.
+void FujiNet::writeIO(uint16_t port, uint8_t value, EmuTime /*time*/)
+{
+	mapperRegs[port & 3] = value;
+}
+
+uint8_t FujiNet::getSelectedSegment(uint8_t page) const
+{
+	return mapperRegs[page & 3] & (RAM_SEGMENT_COUNT - 1);
+}
+
+// The RAM answers the whole page of subslot 3 except the subslot register.
+bool FujiNet::ramAt(uint16_t address) const
+{
+	return ramEnabled && slotExpanded && (address != 0xFFFF) &&
+	       (expandedSubSlot(address) == 3);
 }
 
 uint8_t FujiNet::readMem(uint16_t address, EmuTime time)
@@ -601,6 +647,11 @@ uint8_t FujiNet::peekUnapiROM(uint16_t address) const
 
 uint8_t FujiNet::peekMem(uint16_t address, EmuTime /*time*/) const
 {
+	if (ramAt(address)) {
+		auto segment = mapperRegs[address >> 14] & (RAM_SEGMENT_COUNT - 1);
+		return ram[segment * RAM_SEGMENT_SIZE + (address & (RAM_SEGMENT_SIZE - 1))];
+	}
+
 	// Page 3 only answers FFFFh while expanded; an unexpanded slot reads FFh,
 	// which is how the BIOS probe sees there is no expander.
 	if (address >= 0xC000) {
@@ -688,6 +739,12 @@ void FujiNet::writeMem(uint16_t address, uint8_t value, EmuTime /*time*/)
 {
     std::lock_guard lock(mtx);
 
+    if (ramAt(address)) {
+        auto segment = mapperRegs[address >> 14] & (RAM_SEGMENT_COUNT - 1);
+        ram[segment * RAM_SEGMENT_SIZE + (address & (RAM_SEGMENT_SIZE - 1))] = value;
+        return;
+    }
+
     if (address >= 0xC000) {
         if ((address == 0xFFFF) && slotExpanded) {
             subSlotReg = value;
@@ -742,9 +799,19 @@ void FujiNet::writeMem(uint16_t address, uint8_t value, EmuTime /*time*/)
                     nextorImage.enabled = nextorImage.loaded && slotExpanded &&
                                           (value & IO_FLAG_NEXTOR_ENABLE) != 0;
                     if (nextorImage.enabled && !wasNextor) activateUserROM(nextorImage);
+                    // The RAM replaces user ROM B in subslot 3 when Nextor runs, the mode
+                    // asks for it and B is off. It is opt-in: some DOS 1 disks hang during
+                    // Nextor's boot with it on. On
+                    // the cartridge it borrows the upper half of the 256K user ROM pool,
+                    // so a user ROM A over 128K keeps it off.
+                    ramEnabled = nextorImage.enabled &&
+                                 !(value & IO_FLAG_RAM_OFF) &&
+                                 !(value & IO_FLAG_USERROM_B_ENABLE) &&
+                                 (!userRoms[0].enabled || userRoms[0].data.size() <= RAM_SIZE);
                     fnDebugLog("FujiNet: ROM A ", userRoms[0].enabled,
                                " B ", userRoms[1].enabled,
-                               " Nextor ", nextorImage.enabled);
+                               " Nextor ", nextorImage.enabled,
+                               " RAM ", ramEnabled);
                 }
                 return;
             default:

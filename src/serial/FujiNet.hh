@@ -5,6 +5,7 @@
 #include "MSXCPUInterface.hh"
 #include "MSXCliComm.hh"
 #include "MSXDevice.hh"
+#include "MSXMapperIO.hh"
 #include "Socket.hh"
 #include "Rom.hh"
 #include "Poller.hh"
@@ -26,6 +27,7 @@ class DeviceConfig;
 
 class FujiNet final
     : public MSXDevice
+    , public MSXMapperIOClient
 {
 public:
 	explicit FujiNet(DeviceConfig& config);
@@ -36,6 +38,12 @@ public:
 	[[nodiscard]] uint8_t readMem(uint16_t address, EmuTime time) override;
 	[[nodiscard]] uint8_t peekMem(uint16_t address, EmuTime time) const override;
 	void writeMem(uint16_t address, uint8_t value, EmuTime time) override;
+
+	// Both MSXDevice and MSXMapperIOClient declare these; one override serves both.
+	[[nodiscard]] uint8_t readIO(uint16_t port, EmuTime time) override;
+	[[nodiscard]] uint8_t peekIO(uint16_t port, EmuTime time) const override;
+	void writeIO(uint16_t port, uint8_t value, EmuTime time) override;
+	[[nodiscard]] uint8_t getSelectedSegment(uint8_t page) const override;
 
 	template<typename Archive>
 	void serialize(Archive& ar, unsigned version);
@@ -93,6 +101,7 @@ private:
 	[[nodiscard]] bool configMode() const;
 	[[nodiscard]] int expandedSubSlot(uint16_t address) const;
 	[[nodiscard]] uint8_t peekUnapiROM(uint16_t address) const;
+	[[nodiscard]] bool ramAt(uint16_t address) const;
 
 	template <typename... Args>
 	void fnDebugLog(Args&&... args);
@@ -108,6 +117,9 @@ private:
 	bool unapiEnabled;
 	bool slotExpanded;
 	uint8_t subSlotReg; // written via FFFFh while expanded
+	bool ramEnabled; // 128K memory mapper in subslot 3 (set by the ROM mode command)
+	std::array<uint8_t, 4> mapperRegs; // memory mapper registers, ports FCh-FFh
+	std::array<uint8_t, 128 * 1024> ram; // memory mapper content, kept across mode changes
 	BooleanSetting debugMode;
 	std::thread thread; // receiving thread (reads from pty)
 	Poller poller; // to abort read-thread in a portable way
