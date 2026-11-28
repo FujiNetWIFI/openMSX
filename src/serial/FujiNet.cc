@@ -40,6 +40,9 @@ static constexpr size_t IO_GETC_ADDR    = 0xBFFC;
 static constexpr size_t IO_STATUS_ADDR  = 0xBFFD;
 static constexpr size_t IO_PUTC_ADDR    = 0xBFFE;
 static constexpr size_t IO_CONTROL_ADDR = 0xBFFF;
+// UNAPI's subslot also has the window at the top of page 1, over the UNAPI
+// ROM's last four bytes, so the ROM reaches it without switching page 2.
+static constexpr size_t IO_PAGE1_OFFSET = 0x4000;
 static constexpr size_t IO_FLAG_DATA_AVAIL          = 0x80;
 static constexpr size_t IO_FLAG_USERROM_READY       = 0x40;
 static constexpr size_t IO_FLAG_ROM_MODE_CMD        = 0b00000100;
@@ -54,6 +57,16 @@ static constexpr size_t IO_FLAG_EXPAND_SLOT         = 0b00100000;
 static constexpr size_t RAM_SEGMENT_COUNT = 8;
 static constexpr size_t RAM_SEGMENT_SIZE  = 0x4000;
 static constexpr size_t RAM_SIZE          = RAM_SEGMENT_COUNT * RAM_SEGMENT_SIZE; // 128K
+
+// The Nextor driver's 512 byte buffer, in page 2 of the Nextor subslot, so it
+// takes nothing from page 3.
+static constexpr uint16_t NEXTOR_BUFFER_ADDR = 0x8000;
+
+// The window register an address of either copy of the window selects.
+static uint16_t windowAddr(uint16_t address)
+{
+	return uint16_t(IO_GETC_ADDR | (address & 3));
+}
 
 // DBC mapper commands (0x41 and 0x4D have other names in fujiCommandID.h).
 static constexpr uint8_t DBC_MAPPER_SET_INFO   = 0x49; // 'I'
@@ -584,7 +597,7 @@ uint8_t FujiNet::readMem(uint16_t address, EmuTime time)
 {
 	auto value = peekMem(address, time);
 	if (!windowLiveAt(address)) return value;
-	switch (address) {
+	switch (windowAddr(address)) {
 		case IO_GETC_ADDR:
 			if (!rxBuffer.empty()) {
 				std::lock_guard lock(mtx);
@@ -620,9 +633,13 @@ int FujiNet::expandedSubSlot(uint16_t address) const
 }
 
 // The IO window sits in subslot 1 when expanded, and is hidden by the user
-// ROM when not.
+// ROM when not. Its page 1 copy is only where the UNAPI ROM is.
 bool FujiNet::windowLiveAt(uint16_t address) const
 {
+	if ((IO_GETC_ADDR - IO_PAGE1_OFFSET <= address) &&
+	    (address <= IO_CONTROL_ADDR - IO_PAGE1_OFFSET)) {
+		return slotExpanded ? expandedSubSlot(address) == 1 : unapiEnabled;
+	}
 	if ((address < IO_GETC_ADDR) || (address > IO_CONTROL_ADDR)) return false;
 	if (slotExpanded) return expandedSubSlot(address) == 1;
 	return !userRoms[0].enabled;
@@ -660,7 +677,7 @@ uint8_t FujiNet::peekMem(uint16_t address, EmuTime /*time*/) const
 	if (address < 0x4000) return 0xFF;
 
 	if (windowLiveAt(address)) {
-		switch (address) {
+		switch (windowAddr(address)) {
 			case IO_GETC_ADDR: {
 				std::lock_guard lock(mtx);
 				if (!rxBuffer.empty()) {
@@ -693,7 +710,12 @@ uint8_t FujiNet::peekMem(uint16_t address, EmuTime /*time*/) const
 			case 1:
 				return (address < 0x8000) ? peekUnapiROM(address) : 0xFF;
 			case 2:
-				return nextorImage.enabled ? peekUserROM(nextorImage, address) : 0xFF;
+				if (!nextorImage.enabled) return 0xFF;
+				if (address >= NEXTOR_BUFFER_ADDR) {
+					auto offset = size_t(address - NEXTOR_BUFFER_ADDR);
+					return offset < nextorBuffer.size() ? nextorBuffer[offset] : 0xFF;
+				}
+				return peekUserROM(nextorImage, address);
 			default:
 				return userRoms[1].enabled ? peekUserROM(userRoms[1], address) : 0xFF;
 		}
@@ -751,7 +773,7 @@ void FujiNet::writeMem(uint16_t address, uint8_t value, EmuTime /*time*/)
     }
 
     if (windowLiveAt(address)) {
-        switch (address) {
+        switch (windowAddr(address)) {
             case IO_PUTC_ADDR:
                 if (sock != OPENMSX_INVALID_SOCKET) {
                     if (debugMode.getBoolean()) {
@@ -769,7 +791,7 @@ void FujiNet::writeMem(uint16_t address, uint8_t value, EmuTime /*time*/)
                 return;
             case IO_CONTROL_ADDR:
                 // Expanded, the window is only here with subslot 1 switched
-                // into page 2, as the UNAPI call does, so a user ROM can set
+                // in, as it is for a UNAPI call, so a user ROM can set
                 // the mode (back to CONFIG, say) and a stray write from its
                 // own subslot can't. Unexpanded, only CONFIG sets it: once it
                 // has handed off, a stray write (a game's stack, a RAM probe)
@@ -795,7 +817,10 @@ void FujiNet::writeMem(uint16_t address, uint8_t value, EmuTime /*time*/)
                     bool wasNextor = nextorImage.enabled;
                     nextorImage.enabled = nextorImage.loaded && slotExpanded &&
                                           (value & IO_FLAG_NEXTOR_ENABLE) != 0;
-                    if (nextorImage.enabled && !wasNextor) activateUserROM(nextorImage);
+                    if (nextorImage.enabled && !wasNextor) {
+                        activateUserROM(nextorImage);
+                        nextorBuffer.fill(0);
+                    }
                     // The RAM replaces user ROM B in subslot 3 when Nextor runs and B is
                     // off. On the cartridge it borrows the upper half of the 256K user ROM
                     // pool, so a user ROM A over 128K keeps it off.
@@ -820,7 +845,13 @@ void FujiNet::writeMem(uint16_t address, uint8_t value, EmuTime /*time*/)
                 if (userRoms[0].enabled) handleBankSwitch(userRoms[0], address, value);
                 break;
             case 2:
-                if (nextorImage.enabled) handleBankSwitch(nextorImage, address, value);
+                if (!nextorImage.enabled) break;
+                if (address >= NEXTOR_BUFFER_ADDR) {
+                    auto offset = size_t(address - NEXTOR_BUFFER_ADDR);
+                    if (offset < nextorBuffer.size()) nextorBuffer[offset] = value;
+                    break;
+                }
+                handleBankSwitch(nextorImage, address, value);
                 break;
             case 3:
                 if (userRoms[1].enabled) handleBankSwitch(userRoms[1], address, value);
