@@ -120,6 +120,7 @@ private:
 	bool ramEnabled; // 128K memory mapper in subslot 3 (set by the ROM mode command)
 	std::array<uint8_t, 4> mapperRegs; // memory mapper registers, ports FCh-FFh
 	std::array<uint8_t, 128 * 1024> ram; // memory mapper content, kept across mode changes
+	std::array<uint8_t, 512> nextorBuffer{}; // the Nextor driver's buffer, page 2 of subslot 2
 	BooleanSetting debugMode;
 	std::thread thread; // receiving thread (reads from pty)
 	Poller poller; // to abort read-thread in a portable way
