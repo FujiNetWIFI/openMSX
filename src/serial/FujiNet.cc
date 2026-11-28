@@ -45,9 +45,6 @@ static constexpr size_t IO_FLAG_USERROM_READY       = 0x40;
 static constexpr size_t IO_FLAG_ROM_MODE_CMD        = 0b00000100;
 static constexpr size_t IO_FLAG_USERROM_ENABLE      = 0b00000001;
 static constexpr size_t IO_FLAG_NEXTOR_ENABLE       = 0b00000010;
-// Set in the power-on mode (0x3C) every CONFIG sends, so it keeps the RAM off;
-// a mode that clears it asks for the RAM.
-static constexpr size_t IO_FLAG_RAM_OFF             = 0b00001000;
 static constexpr size_t IO_FLAG_USERROM_B_ENABLE    = 0b01000000;
 static constexpr size_t IO_FLAG_UNAPI_ENABLE        = 0b00010000;
 static constexpr size_t IO_FLAG_EXPAND_SLOT         = 0b00100000;
@@ -799,13 +796,10 @@ void FujiNet::writeMem(uint16_t address, uint8_t value, EmuTime /*time*/)
                     nextorImage.enabled = nextorImage.loaded && slotExpanded &&
                                           (value & IO_FLAG_NEXTOR_ENABLE) != 0;
                     if (nextorImage.enabled && !wasNextor) activateUserROM(nextorImage);
-                    // The RAM replaces user ROM B in subslot 3 when Nextor runs, the mode
-                    // asks for it and B is off. It is opt-in: some DOS 1 disks hang during
-                    // Nextor's boot with it on. On
-                    // the cartridge it borrows the upper half of the 256K user ROM pool,
-                    // so a user ROM A over 128K keeps it off.
+                    // The RAM replaces user ROM B in subslot 3 when Nextor runs and B is
+                    // off. On the cartridge it borrows the upper half of the 256K user ROM
+                    // pool, so a user ROM A over 128K keeps it off.
                     ramEnabled = nextorImage.enabled &&
-                                 !(value & IO_FLAG_RAM_OFF) &&
                                  !(value & IO_FLAG_USERROM_B_ENABLE) &&
                                  (!userRoms[0].enabled || userRoms[0].data.size() <= RAM_SIZE);
                     fnDebugLog("FujiNet: ROM A ", userRoms[0].enabled,
