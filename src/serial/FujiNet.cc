@@ -261,7 +261,7 @@ void FujiNet::handleDBCCommand(std::unique_ptr<FujiBusPacket> packet)
                 img.data.reserve(declared);
             }
 
-            fnDebugLog("fujiROMType: ", rt, " stream: ", int(stream_id));
+            fnDebugLog("fujiROMType: ", int(rt), " stream: ", int(stream_id));
             // No type: no windows, which already means flat. The firmware
             // sends the layout with the DBC mapper commands instead.
             resetWindows(img);
